@@ -3,3 +3,7 @@ node_modules/
 extension/out/
 demo/results.json
 *.vsix
+demo-project/
+.tools/
+.services/
+.services.log

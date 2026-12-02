@@ -3,10 +3,12 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { findLine } from "./locate";
 import { BUILT_IN, evaluate, overall, Profile, RANK, Verdict } from "./profiles";
-import { Catalog, RegistryClient, ServiceMeta } from "./registryClient";
+import { Catalog, RegistryClient, ServiceMeta, Subscription } from "./registryClient";
 import { runScan, ScanFile, ScanResponse } from "./scanClient";
+import { SystemView } from "./systemView";
 
-const REFRESH_MS = 3000;
+const REFRESH_MS = 3000; // polling while no event stream is open
+const SAFETY_REFRESH_MS = 15000; // occasional poll while live events flow, in case one is missed
 const PROFILE_KEY = "repositoryAuditor.profile";
 const PROFILES = [...Object.keys(BUILT_IN), "custom"];
 
@@ -36,11 +38,14 @@ button{display:block;width:100%;padding:6px;text-align:left;color:inherit;backgr
 button:hover{background:var(--vscode-list-hoverBackground)}
 button.primary{text-align:center;color:var(--vscode-button-foreground);background:var(--vscode-button-background)}
 button.primary:hover{background:var(--vscode-button-hoverBackground)}
+button.secondary-wide{margin-top:6px;text-align:center;color:var(--vscode-button-secondaryForeground);background:var(--vscode-button-secondaryBackground)}
+button.secondary-wide:hover{background:var(--vscode-button-secondaryHoverBackground)}
 .name{font-weight:600}
 .tool{display:block;color:var(--vscode-descriptionForeground)}
 #empty{margin-top:12px;color:var(--vscode-descriptionForeground)}
 </style></head><body>
 <button id="audit" class="primary">Audit repository (all scanners)</button>
+<button id="system" class="secondary-wide">System view (live services and demo controls)</button>
 <label for="q">Search by name or capability</label><input id="q" type="search" placeholder="for example: secrets" autocomplete="off">
 <label for="p">Release profile</label><select id="p"></select>
 <div id="pdesc" class="hint"></div>
@@ -49,12 +54,13 @@ button.primary:hover{background:var(--vscode-button-hoverBackground)}
 <label for="rk">Required keys <span class="hint">(one per line; drift scanner flags any change as high)</span></label>
 <textarea id="rk" rows="3" placeholder="service.tls.enabled&#10;service.replicas" spellcheck="false"></textarea>
 <div id="saved" class="hint" role="status"></div></fieldset>
-<div id="notice" role="status" hidden></div><ul id="list"></ul><div id="empty" hidden></div>
+<div id="live" class="hint"></div><div id="notice" role="status" hidden></div><ul id="list"></ul><div id="empty" hidden></div>
 <script nonce="${n}">
 const v=acquireVsCodeApi(),q=document.getElementById('q'),p=document.getElementById('p'),list=document.getElementById('list'),notice=document.getElementById('notice'),empty=document.getElementById('empty');
 let t;q.addEventListener('input',()=>{clearTimeout(t);t=setTimeout(()=>v.postMessage({type:'search',q:q.value}),150);});
 p.addEventListener('change',()=>v.postMessage({type:'profile',name:p.value}));
 document.getElementById('audit').addEventListener('click',()=>v.postMessage({type:'audit'}));
+document.getElementById('system').addEventListener('click',()=>v.postMessage({type:'system'}));
 const fa=document.getElementById('fa'),rk=document.getElementById('rk'),saved=document.getElementById('saved'),custom=document.getElementById('custom'),pdesc=document.getElementById('pdesc');
 const saveCustom=()=>{v.postMessage({type:'custom',failAt:fa.value,requiredKeys:rk.value.split(/\\n/).map(x=>x.trim()).filter(Boolean)});};
 fa.addEventListener('change',saveCustom);rk.addEventListener('change',saveCustom);
@@ -64,6 +70,7 @@ window.addEventListener('message',e=>{const s=e.data;
  if(document.activeElement!==fa)fa.value=s.custom.failAt;
  if(document.activeElement!==rk)rk.value=s.custom.requiredKeys.join('\\n');
  saved.textContent=s.customNote||'';
+ document.getElementById('live').textContent=s.live?'● Live updates from Registry '+(s.live==='primary'?'A':'B'):'Checking for changes every 3 s';
  p.replaceChildren(...s.profiles.map(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;return o;}));p.value=s.profile;
  notice.hidden=s.source==='primary';notice.textContent=s.source==='backup'?'Primary registry is down. Using the backup.':s.source==='stale'?'No registry is reachable. This list may be out of date.':'';
  list.replaceChildren(...s.services.map(x=>{const li=document.createElement('li'),b=document.createElement('button'),a=document.createElement('span'),c=document.createElement('span');
@@ -85,6 +92,8 @@ class CatalogProvider implements vscode.WebviewViewProvider {
     private readonly onAudit: () => void, private readonly custom: () => Profile, private readonly summary: () => string,
     private readonly onCustom: (p: Profile) => void) {}
   customNote = "";
+  live: "primary" | "backup" | false = false;
+  lastRefresh = 0;
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -110,6 +119,8 @@ class CatalogProvider implements vscode.WebviewViewProvider {
         this.onCustom({ failAt: String(m.failAt), requiredKeys: keys });
       } else if (m.type === "audit") {
         this.onAudit();
+      } else if (m.type === "system") {
+        vscode.commands.executeCommand("repositoryAuditor.system");
       } else if (m.type === "open") {
         const service = this.catalog.services.find((s) => s.id === m.id);
         if (service) {
@@ -120,7 +131,7 @@ class CatalogProvider implements vscode.WebviewViewProvider {
   }
 
   post(): void {
-    const state = { ...this.catalog, query: this.query, profile: this.profile(), profiles: PROFILES, custom: this.custom(), summary: this.summary(), customNote: this.customNote };
+    const state = { ...this.catalog, query: this.query, profile: this.profile(), profiles: PROFILES, custom: this.custom(), summary: this.summary(), customNote: this.customNote, live: this.live };
     const text = JSON.stringify(state);
     if (this.view && text !== this.sent) {
       this.sent = text;
@@ -129,6 +140,7 @@ class CatalogProvider implements vscode.WebviewViewProvider {
   }
 
   async refresh(): Promise<void> {
+    this.lastRefresh = Date.now();
     const query = this.query;
     const catalog = await this.client().search(query);
     if (query === this.query) { // a slower, older search must not overwrite a newer one
@@ -473,6 +485,7 @@ export interface Api {
   /** What editing the custom profile in the sidebar does. */
   saveCustom: (p: Profile) => Promise<void>;
   sidebarState: () => { summary: string; custom: Profile };
+  system: SystemView;
 }
 
 export function activate(context: vscode.ExtensionContext): Api {
@@ -608,12 +621,30 @@ export function activate(context: vscode.ExtensionContext): Api {
     provider.post();
   };
   const provider: CatalogProvider = new CatalogProvider(() => client, profileName, open, setProfile, () => { audit(); }, customProfile, summary, saveCustom);
-  const timer = setInterval(() => provider.refresh(), REFRESH_MS);
+  // Publish/subscribe: registry change events refresh the catalog at once; polling is only the fallback.
+  let subscription: Subscription | undefined;
+  const subscribe = () => {
+    subscription?.close();
+    subscription = client.subscribe(() => { provider.refresh(); }, (live, source) => {
+      provider.live = live ? source ?? "primary" : false;
+      provider.post();
+    });
+  };
+  subscribe();
+  const system = new SystemView(context, () => vscode.workspace.getConfiguration("repositoryAuditor").get<string[]>("registries", []).map((u) => u.replace(/\/+$/, "")),
+    () => ({ source: provider.snapshot().source, live: provider.live }));
+  const timer = setInterval(() => {
+    if (!provider.live || Date.now() - provider.lastRefresh >= SAFETY_REFRESH_MS) {
+      provider.refresh();
+    }
+  }, REFRESH_MS);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider("repositoryAuditor.catalog", provider, { webviewOptions: { retainContextWhenHidden: true } }),
-    { dispose: () => clearInterval(timer) },
+    { dispose: () => { clearInterval(timer); subscription?.close(); } },
     vscode.commands.registerCommand("repositoryAuditor.open", open),
     vscode.commands.registerCommand("repositoryAuditor.audit", audit),
+    vscode.commands.registerCommand("repositoryAuditor.system", () => system.show()),
+    vscode.commands.registerCommand("repositoryAuditor.setAdminToken", (token?: string) => system.setToken(typeof token === "string" ? token : undefined)),
     vscode.commands.registerCommand("repositoryAuditor.search", async (given?: string) => {
       const q = typeof given === "string" ? given : await vscode.window.showInputBox({ prompt: "Search by scanner name or capability", value: provider.query });
       if (q !== undefined) {
@@ -639,11 +670,13 @@ export function activate(context: vscode.ExtensionContext): Api {
       }
       if (e.affectsConfiguration("repositoryAuditor.registries")) {
         client = makeClient();
+        subscribe();
+        system.restart();
         provider.refresh();
       }
     }));
   provider.refresh();
-  return { catalog: () => provider.snapshot(), audit, goto: gotoFinding, saveCustom: setCustomForTest, sidebarState: () => ({ summary: summary(), custom: customProfile() }), scanWith: (service, uris) => {
+  return { catalog: () => provider.snapshot(), system, audit, goto: gotoFinding, saveCustom: setCustomForTest, sidebarState: () => ({ summary: summary(), custom: customProfile() }), scanWith: (service, uris) => {
     let next = 0;
     return performScan(service, async (_label, many) => (many ? uris : [uris[next++]]));
   } };

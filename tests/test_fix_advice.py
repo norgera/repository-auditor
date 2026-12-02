@@ -1,4 +1,4 @@
-"""Fix advice: the version OSV-Scanner findings recommend upgrading to."""
+"""Fix advice (the upgrade version OSV-Scanner findings recommend) and path normalisation for Windows."""
 import unittest
 
 from scanners.s5_osv import _fixed_version
@@ -29,3 +29,16 @@ class FixedVersion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsPaths(unittest.TestCase):
+    """Windows tools report backslash paths; findings must always use forward slashes."""
+
+    def test_backslashes_are_normalised(self):
+        from scanner_kit.adapter import Context
+        ws = r"C:\Users\ta\AppData\Local\Temp\repo-auditor-x"
+        ctx = Context(ws, [], {}, 5)
+        self.assertEqual(ctx.rel(ws + r"\config\.env"), "config/.env")
+        self.assertEqual(ctx.rel(r"config\.env"), "config/.env")
+        self.assertEqual(ctx.rel("./Dockerfile"), "Dockerfile")
+        self.assertEqual(ctx.rel("/tmp/x/Dockerfile"), "/tmp/x/Dockerfile")

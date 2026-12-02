@@ -7,6 +7,7 @@
 #   ./deploy/azure.sh remove s3       demo: remove a scanner (SIGTERM, so it deregisters itself)
 #   ./deploy/azure.sh remove registry-a   demo: kill the primary registry; the extension fails over to B
 #   ./deploy/azure.sh update          after a code change: rebuild both images and roll every app onto them
+#   ./deploy/azure.sh token           copy the registration token (for the System view's demo controls)
 #   ./deploy/azure.sh down            delete everything (the whole resource group)
 set -eu
 cd "$(dirname "$0")/.."
@@ -92,6 +93,10 @@ case "${1:-}" in
     done
     status ;;
   status) status ;;
+  urls) echo "$(url_of ra-registry-a) $(url_of ra-registry-b)" ;;
+  token)
+    if command -v pbcopy >/dev/null; then token | tr -d '\n' | pbcopy; echo "token copied to the clipboard: paste it when the System view asks"
+    else token; fi ;;
   build) TAG=${TAG:-v1}; build ;;
   update)
     TAG=$(date +%Y%m%d%H%M); acr=$(acr_name)
@@ -100,7 +105,8 @@ case "${1:-}" in
     for app in $(az containerapp list -g "$RG" --query '[].name' -o tsv); do
       case "$app" in ra-registry-*) img=ra-registry ;; *) img=ra-scanner ;; esac
       echo "rolling $app onto $img:$TAG"
-      az containerapp update -n "$app" -g "$RG" --image "$acr.azurecr.io/$img:$TAG" -o none
+      az containerapp update -n "$app" -g "$RG" --image "$acr.azurecr.io/$img:$TAG" -o none \
+        || { echo "  retrying $app"; sleep 5; az containerapp update -n "$app" -g "$RG" --image "$acr.azurecr.io/$img:$TAG" -o none; }
     done
     status ;;
   add) create "${2:?usage: add s1..s6 or registry-a/registry-b}" ;;

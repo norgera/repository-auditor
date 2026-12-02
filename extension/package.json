@@ -14,7 +14,8 @@
   "main": "./out/extension.js",
   "activationEvents": [
     "onView:repositoryAuditor.catalog",
-    "onCommand:repositoryAuditor.audit"
+    "onCommand:repositoryAuditor.audit",
+    "onCommand:repositoryAuditor.system"
   ],
   "contributes": {
     "viewsContainers": {
@@ -40,6 +41,17 @@
         "command": "repositoryAuditor.audit",
         "title": "Audit Repository (All Scanners)",
         "icon": "$(checklist)",
+        "category": "Repository Auditor"
+      },
+      {
+        "command": "repositoryAuditor.system",
+        "title": "Open System View (Live Services and Demo Controls)",
+        "icon": "$(server-environment)",
+        "category": "Repository Auditor"
+      },
+      {
+        "command": "repositoryAuditor.setAdminToken",
+        "title": "Set Admin Token (Demo Controls)",
         "category": "Repository Auditor"
       },
       {

@@ -43,6 +43,8 @@ class RegistrationAgent:
                 return
 
     def start(self):
+        self.stopping = threading.Event()  # fresh, so a stopped agent can be started again
+        self.threads = []
         for base in self.registries:
             t = threading.Thread(target=self._loop, args=(base,), daemon=True)
             t.start()
@@ -53,3 +55,7 @@ class RegistrationAgent:
         self.stopping.set()
         for base in self.registries:
             self._call("DELETE", self._service_url(base))
+
+    def halt(self):
+        """Stop renewing without deregistering, as a crash would: registries drop the service when its lease lapses."""
+        self.stopping.set()

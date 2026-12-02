@@ -2,6 +2,8 @@
 
 A VS Code extension that discovers five scanner microservices through a pair of registries.
 
+**To install and run it, see [RUN_GUIDE.md](RUN_GUIDE.md).**
+
 | Folder | Purpose |
 |---|---|
 | `contracts/` | JSON schemas for service metadata and scan responses |
@@ -9,7 +11,8 @@ A VS Code extension that discovers five scanner microservices through a pair of 
 | `scanner_kit/` | Shared scanner code: registration agent, input guard, sandbox, redaction |
 | `scanners/` | S1 dyff, S2 Gitleaks, S3 Trivy, S4 zizmor, S5 OSV-Scanner, S6 test service |
 | `extension/` | TypeScript VS Code extension (the service consumer) |
-| `demo/` | Automated demo and VS Code host test |
+| `demo/` | Automated demo, VS Code host test, sample-project generator |
+| `deploy/` | Dockerfiles, `azure.sh`, `run_local.sh`, `smoke_test.py` |
 
 The backend uses only the Python standard library (3.10 or later).
 
@@ -25,6 +28,23 @@ Install the scanners you want to use. Without one, its service still registers a
     python3 demo/host_test.py                 # extension inside VS Code
     python3 demo/real_scan_test.py            # real tools on synthetic files (S5 contacts osv.dev)
 
+One command for everything: `./start.sh` (Windows: `start.ps1`). `./deploy/run_local.sh` starts only the services.
+
+### Using the cloud deployment instead of local services
+
+| Who | Command | Needs |
+|---|---|---|
+| Anyone (for example a TA) | `./start.sh --cloud <registry A URL> <registry B URL>` (Windows: `.\start.ps1 -Cloud <A URL>,<B URL>`) | Only the two registry URLs, which the deployer shares |
+| Whoever deployed it | `./start.sh --azure` (Windows: `.\start.ps1 -Azure`) | `az login` to the Azure account that runs it; looks up the URLs and copies the registration token |
+
+Both point the sample project at the cloud registries, check every scanner, and open VS Code; no local services
+start. Scanning and live updates need no token. The System view's control buttons do: the deployer gets it with
+`./deploy/azure.sh token` and shares it only if others should be able to stop and crash the services. The URLs work
+for as long as the deployment runs (`./deploy/azure.sh down` removes it; a new `up` gives new URLs).
+
+Extension: `dist/repository-auditor-0.1.0.vsix` installs with `code --install-extension <file>`. To rebuild it:
+`cd extension && npm install && npm run compile && npx --yes -p node@20 -p @vscode/vsce@2.32.0 -- vsce package --skip-license --allow-missing-repository -o ../dist/repository-auditor-0.1.0.vsix`
+
 Manual run, each in its own terminal from this folder, with the same `REGISTRY_TOKEN` exported in all of them:
 
     REGISTRY_NAME=A PORT=8701 python3 -m registry_service.app
@@ -32,6 +52,37 @@ Manual run, each in its own terminal from this folder, with the same `REGISTRY_T
     python3 -m scanners.run s1                # repeat for s2 to s5, and s6
 
 Then open `extension/` in VS Code and press F5.
+
+## System view (live services and demo controls)
+
+Sidebar → **System view** (or the command *Repository Auditor: Open System View*) shows the extension, both
+registries and every scanner, refreshed every second, with a log of the events each registry publishes. Its buttons
+stage the presentation scenarios on the real services:
+
+| Button | Effect | Expected |
+|---|---|---|
+| Registry: Take down / Restore | the registry rejects every request (simulated outage) and closes event streams | extension fails over to B; returns to A when restored; scanners re-register |
+| Scanner: Stop | clean shutdown: deregisters from both registries | `deregistered` event, gone at once |
+| Scanner: Crash | stops renewing without deregistering | still listed until its lease lapses (≤15 s), then `expired` |
+| Scanner: Start | registers again | `registered` event, appears at once |
+| Both registries down | | sidebar keeps the last list, marked out of date |
+
+The buttons call control endpoints protected by the registration token: `POST /admin/outage {"down": bool}` on a
+registry and `POST /admin/{stop,crash,start}` on a scanner (`GET /admin/state` is read-only and open). The first click
+asks for the token; on Azure, `./deploy/azure.sh token` copies it to the clipboard. Adding a brand-new scanner
+deployment (`./deploy/azure.sh add s6`) shows up in the view on its own.
+
+## Publish/subscribe
+
+Each registry publishes every inventory change on an event bus: `registered` (a scanner joined), `deregistered`
+(it shut down cleanly) and `expired` (its lease lapsed, for example after a crash). Consumers subscribe with
+`GET /v1/events`, a server-sent event stream that opens with a `snapshot` of the catalog and sends a heartbeat every 15 s.
+
+The extension subscribes to the primary registry and refreshes the sidebar as soon as an event arrives (measured at
+about 5 ms locally), shown as "Live updates from Registry A". If the stream drops it reconnects with the same
+failover as searches: backup next, then back to the primary once it answers again. Polling remains as a fallback:
+every 3 s with no stream, every 15 s while events flow. A subscriber that stops reading is dropped rather than
+slowing the registry; it reconnects and receives a fresh snapshot.
 
 ## Settings
 

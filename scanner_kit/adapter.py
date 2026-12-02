@@ -55,6 +55,31 @@ def _limits():
         pass
 
 
+WINDOWS = os.name == "nt"
+# Variables a tool may see. The Windows ones are needed for any Windows program to start.
+PASS_ENV = ("PATH", "HOME", "LANG", "TMPDIR", "TRIVY_CACHE_DIR",
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATHEXT", "COMSPEC")
+
+
+def _isolation():
+    """POSIX: own session plus a CPU limit, so a timeout can kill the whole group. Windows: own process group."""
+    if WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True, "preexec_fn": _limits}
+
+
+def _kill_tree(proc):
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
 @dataclass
 class Context:
     workspace: str
@@ -66,25 +91,22 @@ class Context:
         """Run a tool inside the workspace with a time limit. Its whole process group dies on timeout."""
         if shutil.which(cmd[0]) is None:
             raise ToolMissing(cmd[0])
-        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR", "TRIVY_CACHE_DIR")}
+        env = {k: v for k, v in os.environ.items() if k.upper() in PASS_ENV}
         proc = subprocess.Popen(cmd, cwd=self.workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, preexec_fn=_limits)
+                                stderr=subprocess.PIPE, encoding="utf-8", errors="replace", **_isolation())
         try:
             out, err = proc.communicate(timeout=self.time_limit)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _kill_tree(proc)
             proc.communicate()
             raise ToolTimeout(cmd[0])
         return Completed(proc.returncode, out, err)
 
     def rel(self, path):
         """Strip any workspace prefix so that only repository-relative names are reported."""
-        path = str(path)
-        real = os.path.realpath(self.workspace)
-        for prefix in (self.workspace, real):
+        path = str(path).replace("\\", "/")  # Windows tools report backslashes; findings always use /
+        real = os.path.realpath(self.workspace).replace("\\", "/")
+        for prefix in (self.workspace.replace("\\", "/"), real):
             if path.startswith(prefix):
                 return path[len(prefix):].lstrip("/")
         return path[2:] if path.startswith("./") else path
@@ -113,7 +135,7 @@ class Adapter:
         if not self.tool or shutil.which(self.tool) is None:
             return None
         try:
-            out = subprocess.run([self.tool, *self.version_args], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+            out = subprocess.run([self.tool, *self.version_args], capture_output=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             return None
         lines = (out.stdout or out.stderr).strip().splitlines()

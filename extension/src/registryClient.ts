@@ -25,6 +25,17 @@ export interface Options {
   primaryTimeoutMs?: number;
   backupTimeoutMs?: number;
   probeIntervalMs?: number;
+  /** Wait before reconnecting when no registry accepts the event stream. */
+  retryMs?: number;
+  /** A stream with no bytes for this long (the registry sends heartbeats every 15 s) is treated as dead. */
+  idleMs?: number;
+}
+
+/** "snapshot" when a stream opens, then "registered", "deregistered" or "expired" for each inventory change. */
+export type ChangeKind = string;
+
+export interface Subscription {
+  close(): void;
 }
 
 export class RegistryClient {
@@ -36,6 +47,8 @@ export class RegistryClient {
   private lastProbe = 0;
   private probing = false;
   private lastGood: ServiceMeta[] = [];
+  private readonly retryMs: number;
+  private readonly idleMs: number;
 
   constructor(options: Options) {
     this.urls = options.urls.map((u) => u.replace(/\/+$/, ""));
@@ -45,6 +58,105 @@ export class RegistryClient {
     this.primaryTimeoutMs = options.primaryTimeoutMs ?? 3000;
     this.backupTimeoutMs = options.backupTimeoutMs ?? 2000;
     this.probeIntervalMs = options.probeIntervalMs ?? 30000;
+    this.retryMs = options.retryMs ?? 2000;
+    this.idleMs = options.idleMs ?? 40000;
+  }
+
+  /**
+   * Subscribes to the active registry's change events (publish/subscribe over server-sent events).
+   * Fails over like search: primary first, then backup; while on the backup, the primary is re-probed and the
+   * stream moves back as soon as it answers. onState reports whether live updates are flowing, and from where.
+   */
+  subscribe(onChange: (kind: ChangeKind, data?: any) => void, onState: (live: boolean, source?: "primary" | "backup") => void): Subscription {
+    let closed = false;
+    let current: AbortController | undefined;
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const run = async () => {
+      while (!closed) {
+        const order = this.urls.map((_, i) => i);
+        if (this.onBackup) {
+          order.reverse();
+        }
+        let streamed = false;
+        for (let attempt = 0; attempt < order.length && !closed && !streamed; attempt++) {
+          const index = order[attempt];
+          const controller = new AbortController();
+          current = controller;
+          const connect = setTimeout(() => controller.abort(), attempt === 0 ? this.primaryTimeoutMs : this.backupTimeoutMs);
+          try {
+            const response = await fetch(this.urls[index] + "/v1/events", { signal: controller.signal, headers: { Accept: "text/event-stream" } });
+            clearTimeout(connect);
+            if (!response.ok || !response.body) {
+              throw new Error(`registry returned ${response.status}`);
+            }
+            if (index === 0) {
+              this.onBackup = false;
+            } else {
+              this.onBackup = true;
+              this.lastProbe = Date.now();
+            }
+            streamed = true;
+            onState(true, index === 0 ? "primary" : "backup");
+            await this.read(response.body, controller, onChange, index !== 0);
+          } catch {
+            // next registry, or retry below
+          } finally {
+            clearTimeout(connect);
+          }
+        }
+        if (!closed) {
+          onState(false);
+          await sleep(streamed ? 200 : this.retryMs);
+        }
+      }
+    };
+    run();
+    return { close: () => { closed = true; current?.abort(); } };
+  }
+
+  /** Reads one event stream until it ends, goes idle, or (on the backup) the primary is healthy again. */
+  private async read(body: ReadableStream<Uint8Array>, controller: AbortController, onChange: (kind: ChangeKind, data?: any) => void, onBackupStream: boolean): Promise<void> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let idle = setTimeout(() => controller.abort(), this.idleMs);
+    const probe = onBackupStream ? setInterval(() => {
+      this.fetchJson(this.urls[0], "/health", this.backupTimeoutMs).then(() => { this.onBackup = false; controller.abort(); }).catch(() => undefined);
+    }, this.probeIntervalMs) : undefined;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) {
+          return;
+        }
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), this.idleMs);
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let end: number;
+        while ((end = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const lines = block.split("\n");
+          const kind = lines.find((l) => l.startsWith("event:"))?.slice(6).trim();
+          const raw = lines.filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+          if (kind) {
+            let data: any;
+            try {
+              data = raw ? JSON.parse(raw) : undefined;
+            } catch {
+              data = undefined;
+            }
+            onChange(kind, data);
+          }
+        }
+      }
+    } finally {
+      clearTimeout(idle);
+      if (probe) {
+        clearInterval(probe);
+      }
+      reader.cancel().catch(() => undefined);
+    }
   }
 
   private async fetchJson(base: string, path: string, timeoutMs: number): Promise<any> {

@@ -2,11 +2,13 @@
 import base64
 import binascii
 import json
+import hmac
 import os
 import signal
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import PurePosixPath
@@ -111,8 +113,30 @@ def process(adapter, body, version, time_limit):
     return out
 
 
-def make_handler(adapter, meta, version, time_limit):
+class Control:
+    """Demo control of one scanner: running, stopped (deregistered cleanly) or crashed (silent; its lease lapses)."""
+
+    def __init__(self, agent=None):
+        self.agent, self.state, self.since = agent, "running", time.time()
+        self.lock = threading.Lock()
+
+    def apply(self, action):
+        with self.lock:
+            if action == "stop" and self.state == "running":
+                self.agent.stop()
+            elif action == "crash" and self.state == "running":
+                self.agent.halt()
+            elif action == "start" and self.state != "running":
+                self.agent.start()
+            else:
+                return False
+            self.state, self.since = {"stop": "stopped", "crash": "crashed", "start": "running"}[action], time.time()
+            return True
+
+
+def make_handler(adapter, meta, version, time_limit, control=None, token=None):
     max_body = int(adapter.max_bytes * 4 / 3) + 1024 * 1024
+    control = control or Control()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -128,7 +152,31 @@ def make_handler(adapter, meta, version, time_limit):
             self.end_headers()
             self.wfile.write(data)
 
+        def _admin(self):
+            """POST /admin/{stop,crash,start} with the registration token; GET /admin/state is open (state only)."""
+            if self.command == "GET":
+                return self._send(200, {"service": adapter.id, "state": control.state, "since": control.since})
+            given = self.headers.get("X-Registration-Token", "")
+            if not token or not hmac.compare_digest(given.encode(), token.encode()):
+                return self._send(401, {"error": "invalid token"})
+            action = self.path.rsplit("/", 1)[-1]
+            if action not in ("stop", "crash", "start"):
+                return self._send(404, {"error": "not found"})
+            changed = control.apply(action)
+            self._send(200, {"service": adapter.id, "state": control.state, "changed": changed})
+
+        def _down(self):
+            if control.state == "running":
+                return False
+            self.close_connection = True
+            self._send(503, {"error": f"service is {control.state} (demo control)"})
+            return True
+
         def do_GET(self):
+            if self.path.startswith("/admin/"):
+                return self._admin()
+            if self._down():
+                return
             if self.path == "/health":
                 return self._send(200, {"status": "ok", "service": adapter.id, "toolAvailable": adapter.tool is None or version is not None})
             if self.path == "/metadata":
@@ -136,8 +184,13 @@ def make_handler(adapter, meta, version, time_limit):
             self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if self.path.startswith("/admin/"):
+                self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096))
+                return self._admin()
             if self.path != "/scan":
                 return self._send(404, {"error": "not found"})
+            if self._down():
+                return
             length = int(self.headers.get("Content-Length") or 0)
             if length > max_body:
                 remaining = min(length, DRAIN_LIMIT)
@@ -161,14 +214,16 @@ def serve(adapter: Adapter):
     host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ["PORT"])
     url = os.environ.get("PUBLIC_URL", f"http://127.0.0.1:{port}")
     meta = metadata(adapter, url)
-    server = ThreadingHTTPServer((host, port), make_handler(adapter, meta, adapter.tool_version(), float(os.environ.get("SCAN_TIME_LIMIT", "20"))))
-    server.daemon_threads = True
     registries = [u.strip().rstrip("/") for u in os.environ.get("REGISTRY_URLS", "http://127.0.0.1:8701,http://127.0.0.1:8702").split(",") if u.strip()]
     agent = RegistrationAgent(meta, registries, token, float(os.environ.get("RENEW_INTERVAL", "5")), float(os.environ.get("RETRY_INTERVAL", "3")))
+    control = Control(agent)
+    server = ThreadingHTTPServer((host, port), make_handler(adapter, meta, adapter.tool_version(), float(os.environ.get("SCAN_TIME_LIMIT", "20")), control, token))
+    server.daemon_threads = True
 
     def shutdown(*_):
         def work():
-            agent.stop()
+            if control.state == "running":
+                agent.stop()
             server.shutdown()
         threading.Thread(target=work, daemon=True).start()
 

@@ -22,7 +22,7 @@ class GitleaksAdapter(Adapter):
                             "--report-format", "json", "--report-path", report])
             if done.code != 0 or not os.path.exists(report):
                 raise ToolFailed("gitleaks did not complete")
-            with open(report) as f:
+            with open(report, encoding="utf-8", errors="replace") as f:
                 try:
                     raw = json.load(f)
                 except ValueError:

@@ -1,0 +1,7 @@
+src/**
+test/**
+hosttest/**
+node_modules/**
+tsconfig.json
+**/*.map
+.vscode/**
