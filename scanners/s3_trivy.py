@@ -35,5 +35,5 @@ class TrivyAdapter(Adapter):
                 start = (m.get("CauseMetadata") or {}).get("StartLine")
                 findings.append(Finding(str(m.get("ID", "unknown")), SEVERITY.get(m.get("Severity"), "unknown"), ctx.rel(res.get("Target", "")),
                                         f"line {start}" if start else "file", str(m.get("Title") or m.get("Message") or "Misconfiguration"),
-                                        m.get("PrimaryURL") or m.get("Resolution")))
+                                        " ".join(x for x in (m.get("Resolution"), m.get("PrimaryURL")) if x) or None))
         return Result("complete", findings)

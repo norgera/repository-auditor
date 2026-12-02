@@ -28,3 +28,11 @@ export function evaluate(response: ScanResponse, profile: Profile): { verdict: V
   }
   return { verdict: "ready", reason: response.findings.length ? `No findings at or above ${profile.failAt}` : "No findings" };
 }
+
+/** One verdict for a whole-repository audit: any block wins, then anything unchecked; ready only if every scan is ready. */
+export function overall(verdicts: Verdict[]): Verdict | undefined {
+  if (verdicts.length === 0) {
+    return undefined;
+  }
+  return verdicts.includes("blocked") ? "blocked" : verdicts.includes("incomplete") ? "incomplete" : "ready";
+}

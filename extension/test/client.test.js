@@ -85,3 +85,27 @@ test("unreachable scanner and contract violations are errors", async () => {
   server.close();
   assert.strictEqual(bad.status, "error");
 });
+
+test("whole-repository verdict: any block wins, then anything unchecked", () => {
+  const { overall } = require("../out/profiles.js");
+  assert.strictEqual(overall([]), undefined);
+  assert.strictEqual(overall(["ready", "ready"]), "ready");
+  assert.strictEqual(overall(["ready", "incomplete"]), "incomplete");
+  assert.strictEqual(overall(["incomplete", "blocked", "ready"]), "blocked");
+});
+
+test("finding locations map to the right line", () => {
+  const { findLine } = require("../out/locate.js");
+  const yaml = "service:\n  name: checkout\n  replicas: 1\n  tls:\n    enabled: false\nfeatureFlags:\n  enabled: true\n";
+  assert.strictEqual(findLine(yaml, "service.tls.enabled"), 4); // nested key, not featureFlags.enabled
+  assert.strictEqual(findLine(yaml, "service.replicas"), 2);
+  assert.strictEqual(findLine(yaml, "featureFlags"), 5);
+  assert.strictEqual(findLine(yaml, "service.missing"), 0); // falls back to the deepest key found
+  assert.strictEqual(findLine("a\nb\nGITHUB_TOKEN=x\n", "line 3"), 2);
+  assert.strictEqual(findLine("a\n", "line 99"), 1);
+  assert.strictEqual(findLine("FROM x\n", "file"), 0);
+  assert.strictEqual(findLine("flask==2.0\ndjango==1.11.0\n", "django@1.11.0"), 1);
+  assert.strictEqual(findLine('{\n  "packages": {\n    "node_modules/lodash": {\n      "version": "4.17.15"\n', "lodash@4.17.15"), 2);
+  assert.strictEqual(findLine('"node_modules/@babel/core": {\n', "@babel/core@7.0.0"), 0);
+  assert.strictEqual(findLine('x\n"dependencies": {"minimist": "1.2.0"}\n', "minimist@1.2.0"), 1);
+});

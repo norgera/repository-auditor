@@ -73,5 +73,7 @@ class DyffAdapter(Adapter):
             hit = _is_required(c, required)
             summary = ", ".join(c.kinds) or "changed"
             findings.append(Finding("required-key-drift" if hit else "drift", "high" if hit else "info", target, c.path,
-                                    f"{'Required key affected' if hit else 'Changed'}: {summary}"))
+                                    f"{'Required key affected' if hit else 'Changed'}: {summary}",
+                                    "This key is required to stay unchanged by the release profile. Confirm the change is intended, "
+                                    "or restore the baseline value." if hit else None))
         return Result("complete", findings)

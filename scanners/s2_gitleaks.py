@@ -29,5 +29,6 @@ class GitleaksAdapter(Adapter):
                     raise ToolFailed("gitleaks produced an unreadable report")
         secrets = [v for r in raw for v in (r.get("Secret"), r.get("Match")) if v and "REDACTED" not in v]
         findings = [Finding(str(r.get("RuleID", "unknown")), "high", ctx.rel(r.get("File", "")), f"line {r.get('StartLine', '?')}",
-                            str(r.get("Description") or "Possible hard-coded secret"), "Remove the value and rotate the credential.") for r in raw]
+                            str(r.get("Description") or "Possible hard-coded secret"), "Remove the value from the file, revoke and reissue the credential (it may already be copied), "
+                            "and load it from an environment variable or secret manager.") for r in raw]
         return Result("complete", findings, secrets=secrets)

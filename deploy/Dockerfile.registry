@@ -1,0 +1,10 @@
+# Registry A or B. Choose with REGISTRY_NAME; REGISTRY_TOKEN comes from a secret.
+FROM python:3.13-slim
+RUN useradd --create-home --uid 1000 app
+WORKDIR /app
+COPY contracts contracts
+COPY registry_service registry_service
+USER app
+ENV HOST=0.0.0.0 PORT=8080 PYTHONUNBUFFERED=1
+EXPOSE 8080
+CMD ["python", "-m", "registry_service.app"]

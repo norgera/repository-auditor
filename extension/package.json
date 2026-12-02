@@ -13,7 +13,8 @@
   ],
   "main": "./out/extension.js",
   "activationEvents": [
-    "onView:repositoryAuditor.catalog"
+    "onView:repositoryAuditor.catalog",
+    "onCommand:repositoryAuditor.audit"
   ],
   "contributes": {
     "viewsContainers": {
@@ -35,6 +36,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "repositoryAuditor.audit",
+        "title": "Audit Repository (All Scanners)",
+        "icon": "$(checklist)",
+        "category": "Repository Auditor"
+      },
       {
         "command": "repositoryAuditor.search",
         "title": "Search Scanners",

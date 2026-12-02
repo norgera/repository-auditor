@@ -29,6 +29,26 @@ def _describe(vulns):
     return "Known vulnerability"
 
 
+def _vkey(v):
+    """Sort key for version strings like 1.11.0 or 2.0.0rc1: numeric parts compare as numbers."""
+    return [(0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"[.\-+]", str(v)) if p]
+
+
+def _fixed_version(vulns, name, current):
+    """Lowest version that fixes every listed advisory for this package, from the OSV 'fixed' range events."""
+    needed = []
+    for v in vulns:
+        fixes = [e["fixed"] for a in v.get("affected") or [] if str((a.get("package") or {}).get("name", "")).lower() == str(name).lower()
+                 for r in a.get("ranges") or [] for e in r.get("events") or [] if e.get("fixed")]
+        above = sorted((f for f in fixes if _vkey(f) > _vkey(current)), key=_vkey)
+        stable = [f for f in above if not re.search(r"(a|b|rc|alpha|beta|dev|pre)\d*$", str(f), re.I)]
+        above = stable or above  # recommend a stable release when one fixes it
+        if not above:
+            return None
+        needed.append(above[0])  # the first fix after the installed version, on this advisory's branch
+    return max(needed, key=_vkey) if needed else None
+
+
 class OsvAdapter(Adapter):
     id = "s5"
     name = "Dependency Risk Scanner"
@@ -68,6 +88,8 @@ class OsvAdapter(Adapter):
                     main = next((i for i in ids if str(i).startswith("GHSA-")), ids[0])
                     vulns = [by_id[i] for i in ids if i in by_id]
                     named = next((SEVERITY[s] for s in (str((v.get("database_specific") or {}).get("severity", "")).upper() for v in vulns) if s in SEVERITY), None)
+                    fixed = _fixed_version(vulns, info.get("name"), info.get("version"))
+                    advice = f"Upgrade {info.get('name')} to {fixed} or later." if fixed else "No fixed version is published; consider replacing the package."
                     findings.append(Finding(str(main), from_cvss(g.get("max_severity")) or named or "unknown", path,
-                                            f"{info.get('name')}@{info.get('version')}", _describe(vulns), f"https://osv.dev/{main}"))
+                                            f"{info.get('name')}@{info.get('version')}", _describe(vulns), f"{advice} https://osv.dev/{main}"))
         return Result("complete", findings)

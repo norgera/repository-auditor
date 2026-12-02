@@ -1,4 +1,4 @@
-"""Start one scanner: python -m scanners.run s1"""
+"""Start one scanner: python -m scanners.run s1 (or set SCANNER=s1)"""
 import os
 import sys
 
@@ -7,9 +7,9 @@ from scanners import ADAPTERS, PORTS
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ADAPTERS:
-        sys.exit(f"usage: python -m scanners.run {{{','.join(ADAPTERS)}}}")
-    sid = sys.argv[1]
+    sid = sys.argv[1] if len(sys.argv) == 2 else os.environ.get("SCANNER")
+    if len(sys.argv) > 2 or sid not in ADAPTERS:
+        sys.exit(f"usage: python -m scanners.run {{{','.join(ADAPTERS)}}}, or set SCANNER")
     os.environ.setdefault("PORT", str(PORTS[sid]))
     serve(ADAPTERS[sid]())
 

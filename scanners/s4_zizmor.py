@@ -3,6 +3,17 @@ import json
 
 from scanner_kit import Adapter, Finding, Result, ToolFailed
 
+# Short fixes for the audits seen most often; every finding also links to zizmor's documentation for its audit.
+FIXES = {
+    "artipacked": "Set persist-credentials: false on actions/checkout so the token is not left in .git/config.",
+    "template-injection": "Pass the ${{ }} expression through an env: variable and use \"$VAR\" in the script instead of expanding it inline.",
+    "unpinned-uses": "Pin the action to a full commit SHA (uses: owner/action@<40-char sha> # vX.Y).",
+    "dangerous-triggers": "Avoid pull_request_target and workflow_run, or never check out and run the pull request's code in them.",
+    "excessive-permissions": "Add a permissions: block granting only what the job needs, for example contents: read.",
+    "unpinned-images": "Pin container images to a digest (image@sha256:...).",
+    "cache-poisoning": "Do not restore caches in release workflows, or scope cache keys so untrusted runs cannot write them.",
+}
+
 SEVERITY = {"Unknown": "unknown", "Informational": "info", "Low": "low", "Medium": "medium", "High": "high"}
 # zizmor exits 0 when clean and with 10 to 14 when findings exist, by highest severity.
 OK_CODES = {0, 10, 11, 12, 13, 14}
@@ -38,5 +49,6 @@ class ZizmorAdapter(Adapter):
             path, where = _where(item)
             sev = (item.get("determinations") or {}).get("severity")
             findings.append(Finding(str(item.get("ident", "unknown")), SEVERITY.get(sev, "unknown"), ctx.rel(path), where,
-                                    str(item.get("desc") or "Workflow issue"), item.get("url")))
+                                    str(item.get("desc") or "Workflow issue"),
+                                    " ".join(x for x in (FIXES.get(str(item.get("ident"))), item.get("url")) if x) or None))
         return Result("complete", findings)

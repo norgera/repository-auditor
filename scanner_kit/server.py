@@ -7,6 +7,7 @@ import signal
 import sys
 import tempfile
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import PurePosixPath
 
@@ -174,5 +175,15 @@ def serve(adapter: Adapter):
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     agent.start()
+    keepalive = float(os.environ.get("KEEPALIVE_INTERVAL", "0"))
+    if keepalive > 0:  # free cloud tiers stop a service that receives no inbound traffic; ping our own public URL
+        def ping():
+            while True:
+                threading.Event().wait(keepalive)
+                try:
+                    urllib.request.urlopen(url + "/health", timeout=10).close()
+                except OSError:
+                    pass
+        threading.Thread(target=ping, daemon=True).start()
     print(f"{adapter.id} listening on {url}", flush=True)
     server.serve_forever()

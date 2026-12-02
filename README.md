@@ -35,8 +35,27 @@ Then open `extension/` in VS Code and press F5.
 
 ## Settings
 
-`LEASE_TTL` (15), `SWEEP_INTERVAL` (2), `RENEW_INTERVAL` (5), `RETRY_INTERVAL` (3), `SCAN_TIME_LIMIT` (20), `HOST`, `PORT`, `PUBLIC_URL`, `REGISTRY_URLS`.
+`LEASE_TTL` (15), `SWEEP_INTERVAL` (2), `RENEW_INTERVAL` (5), `RETRY_INTERVAL` (3), `SCAN_TIME_LIMIT` (20), `HOST`, `PORT`, `PUBLIC_URL`, `REGISTRY_URLS`, `SCANNER`, `KEEPALIVE_INTERVAL` (off).
 
-## Not done yet
+## Containers (local)
 
-Local runs use HTTP on localhost. HTTPS, container images and IBM Cloud deployment are still to do.
+    ./deploy/local_containers.sh                 # builds both images, runs 2 registries and S1 to S5
+    python3 deploy/smoke_test.py http://127.0.0.1:8701 http://127.0.0.1:8702
+    ./deploy/local_containers.sh down
+
+`deploy/Dockerfile.registry` runs either registry. `deploy/Dockerfile.scanner` is one image with all five tools; `SCANNER` (`s1` to `s6`) picks the scanner.
+
+## Cloud: Azure Container Apps
+
+Each registry and scanner is its own container app with a public HTTPS URL. Both images are built locally with Docker for linux/amd64 and pushed to Azure Container Registry (Azure for Students blocks ACR cloud builds). IBM Cloud was the course default, but account verification failed; Render's free tier (0.1 CPU) was too slow for Trivy to start within the 20 s scan limit, and Hugging Face now charges for Docker Spaces.
+
+    brew install azure-cli && az login               # Azure for Students needs no credit card
+    ./deploy/azure.sh up                             # images, registry-a, registry-b, S1 to S5
+    ./deploy/azure.sh status                         # prints the repositoryAuditor.registries setting
+    python3 deploy/smoke_test.py <registry-a URL> <registry-b URL>
+    ./deploy/azure.sh add s6                         # add a scanner at runtime
+    ./deploy/azure.sh remove s3                      # remove one (it deregisters on SIGTERM); add s3 restores it
+    ./deploy/azure.sh remove registry-a              # failover demo; add registry-a restores it
+    ./deploy/azure.sh down                           # delete everything
+
+Every app runs exactly one replica: registries keep their inventory in memory, and scanners must stay up to renew their leases. The registration token is a Container Apps secret. `KEEPALIVE_INTERVAL` is for hosts that sleep idle services and is not needed here.
